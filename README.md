@@ -1,41 +1,60 @@
-# ecommerce-analytics-pipeline
+# Olist 거래 구성과 배송·리뷰 분석
 
-Olist 공개 이커머스 데이터를 이용해 주문·주문상품·결제·리뷰처럼 한 행의
-의미가 다른 원천을 안전하게 모델링하고, 원천부터 최종 분석 테이블까지 같은
-지표가 재현되는지 검증하는 Analytics Engineering 프로젝트입니다.
-
-## 현재 상태
-
-**핵심 범위 완료 · 선택 확장 분석과 로컬 dashboard 구현 완료**
+배송 예정일을 넘긴 주문의 리뷰는 어떻게 달라지고, 상품 거래액은 어느 카테고리와
+판매자에 집중될까요? 브라질 이커머스 Olist의 공개 데이터로 두 질문을 분석했습니다.
 
 ## 한눈에 보기
 
-- 문제: 주문·주문상품·결제·리뷰의 1:N 관계를 그대로 조인하면 행과 금액이
-  증폭될 수 있습니다.
-- 흐름: `Olist CSV 9개` → `Python profile·raw load` → `PostgreSQL` →
-  `dbt staging·intermediate·fact·mart` → `pandas 분석` → `검증 집계·Streamlit`
-- 모델·검증: dbt 모델 20개와 data test 245개, PostgreSQL 연동을 포함한 Python
-  test 88개가 통과했습니다.
-- 거래 분석: 승인한 18개월에서 고정 Top 5 카테고리가 상품 거래액의 39.9%를
-  차지했고, 월별 판매자 Top 10 비중은 13.3%~26.6%로 관찰됐습니다.
-- 배송 분석: 최종 분석 대상 95,824건 중 지연 주문은 6.66%였고, 주문 동일가중 평균
-  리뷰 점수는 지연 2.27점, 비지연 4.29점으로 2.02점 낮게 관찰됐습니다.
-- 결과 전달: 식별자를 제거한 검증 집계 6개와 manifest만 읽는 Streamlit app에서
-  승인된 18개월의 거래 구성과 배송·리뷰 관계를 같은 정의로 다시 탐색할 수 있습니다.
-- 해석 경계: 두 분석은 고정 snapshot 내부의 기술통계이며 원인이나 인과 효과를
-  증명하지 않습니다.
+- **배송과 리뷰.** 배송이 완료되고 예정일과 실제 배송일을 비교할 수 있으며 리뷰가 있는
+  주문 95,824건에서, 지연 주문의 평균 리뷰는 2.27점으로 비지연 주문(4.29점)보다
+  **2.02점 낮았습니다.** 복수 리뷰는 주문별로 먼저 평균을 내어 모든 주문에 같은 비중을
+  주었습니다. 이 차이는 두 집단에서 관찰된 값입니다. [배송·리뷰 분석 결과](reports/delivery-review-analysis.md)
+- **거래 집중도.** 2017년 2월부터 2018년 7월까지 배송 완료 주문상품의 거래액 중
+  상위 5개 카테고리가 **39.9%**를 차지했습니다. 각 달의 상위 10개 판매자가 그달 전체
+  상품 거래액에서 차지한 비중은 13.3~26.6%였습니다. [카테고리·판매자 분석 결과](reports/category-seller-analysis.md)
 
-```text
-CSV source
-  → 구조·값 profile
-  → PostgreSQL raw (nullable text)
-  → dbt staging (typed contract)
-  → order-grain intermediate pre-aggregation
-  → item fact · category/seller marts · delivery/review mart
-  → pandas reconciliation · charts · result report
-  → validated aggregate bundle · Streamlit dashboard
+![배송 예정일 대비 도착 구간별 주문 평균 리뷰 점수. 1~3일 지연은 3.29점, 4~7일 지연은 2.11점](reports/figures/delivery-review-delay-severity.png)
+
+막대는 구간별 주문 평균 리뷰 점수, 마름모는 중앙값입니다. [배송 지연 구간별 주문 수와 점수 분포](reports/delivery-review-deepening-analysis.md)
+
+## 현재 상태
+
+PostgreSQL·dbt로 분석 테이블을 구축하고 pandas 집계를 SQL 기준값과 대조했습니다.
+거래 구성과 배송·리뷰 지표는 로컬 Streamlit 대시보드에서 탐색할 수 있습니다.
+[대시보드 실행 방법](#대시보드만-실행하기) · [검증 결과](reports/dashboard-validation.md)
+
+## 데이터 흐름
+
+```mermaid
+flowchart TD
+    CSV["Olist 원천 CSV 9개"] --> LOAD["Python: 사전 점검 · transaction 적재"]
+    CONTRACT["원천 파일·열 계약"] -.-> LOAD
+    PROFILE["저장된 프로파일 산출물"] -.-> LOAD
+    LOAD --> RAW["PostgreSQL raw: text 테이블 9개"]
+    RAW --> STG["dbt staging: 타입 변환 · 계약·품질 검사"]
+    STG --> AUDIT["상품·결제 주문별 선집계 → 금액 대사"]
+    STG --> FACT["상품·판매자 dimension + 주문상품 fact"]
+    STG --> ORDER["주문별 배송 계산 + 리뷰 선집계"]
+    FACT --> TRADE["거래 mart: 구매월 × 카테고리 / 판매자"]
+    ORDER --> DELIVERY["배송·리뷰 mart: 대상 주문당 1행"]
+    TRADE --> TA["pandas 거래 분석"]
+    DELIVERY --> BASE["pandas 배송 기본 분석"]
+    DELIVERY --> DEEP["pandas 배송 심화 분석"]
+    TA --> REPORT["분석 보고서 · 차트"]
+    BASE --> REPORT
+    DEEP --> REPORT
+    TA --> EXPORT["Exporter · 집계와 SQL 검산"]
+    DEEP --> EXPORT
+    EXPORT --> BUNDLE["식별자 없는 집계 CSV 6개 + manifest"]
+    BUNDLE --> APP["Streamlit: 파일 검증 → 필터 → KPI·차트"]
 ```
 
+점선은 적재 전 검사에 사용하는 기준입니다.
+거래 경로는 주문상품 단위를 유지하고, 배송·리뷰 경로는 주문 단위로 선집계합니다.
+금액 대사는 별도 검증 경로입니다. Exporter는 보고서·차트를 읽지 않고 기존 분석
+함수로 DB 집계를 다시 검증하며, 대시보드 실행 시에는 저장된 집계 파일만 읽습니다.
+
+- [아키텍처와 데이터 흐름](docs/architecture.md)
 - [카테고리·판매자 거래 분석 결과](reports/category-seller-analysis.md)
 - [배송·리뷰 심화 분석 결과](reports/delivery-review-deepening-analysis.md)
 - [Dashboard 구현·검증 결과](reports/dashboard-validation.md)
